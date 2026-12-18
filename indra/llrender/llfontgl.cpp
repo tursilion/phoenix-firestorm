@@ -90,14 +90,18 @@ void LLFontGL::destroyGL()
     mFontFreetype->destroyGL();
 }
 
-bool LLFontGL::loadFace(const std::string& filename, F32 point_size, const F32 vert_dpi, const F32 horz_dpi, S32 weight, bool is_fallback, S32 face_n, EFontHinting hinting, S32 flags)
+// <FS:Ansariel> Optional tabular numeric font rendering
+//bool LLFontGL::loadFace(const std::string& filename, F32 point_size, const F32 vert_dpi, const F32 horz_dpi, S32 weight, bool is_fallback, S32 face_n, EFontHinting hinting, S32 flags)
+bool LLFontGL::loadFace(const std::string & filename, F32 point_size, const F32 vert_dpi, const F32 horz_dpi, S32 weight, bool is_fallback, S32 face_n, EFontHinting hinting, S32 flags, bool tabnum)
 {
     if(mFontFreetype == reinterpret_cast<LLFontFreetype*>(NULL))
     {
         mFontFreetype = new LLFontFreetype;
     }
 
-    return mFontFreetype->loadFace(filename, point_size, vert_dpi, horz_dpi, weight, is_fallback, face_n, hinting, flags);
+    // <FS:Ansariel> Optional tabular numeric font rendering
+    //return mFontFreetype->loadFace(filename, point_size, vert_dpi, horz_dpi, weight, is_fallback, face_n, hinting, flags);
+    return mFontFreetype->loadFace(filename, point_size, vert_dpi, horz_dpi, weight, is_fallback, face_n, hinting, flags, tabnum);
 }
 
 S32 LLFontGL::getNumFaces(const std::string& filename)
@@ -321,6 +325,11 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
             // otherwise the queued glyphs will be taken from wrong textures.
             if (glyph_count > 0)
             {
+                // <FS:Beq> Retain Trish's queued-glyph atlas defence from the investigation.
+                // Glyph lookup or kerning look-ahead can upload an atlas and
+                // change the bound texture. Restore the queued glyphs' page.
+                gGL.getTexUnit(0)->bind(font_bitmap_cache->getImageGL(bitmap_entry.first, bitmap_entry.second));
+                // </FS:Beq>
                 gGL.begin(LLRender::TRIANGLES);
                 {
                     gGL.vertexBatchPreTransformed(vertices, uvs, colors, glyph_count * 6);
@@ -348,10 +357,13 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
 
         // Calculate horizontal offset for tabular numbers (center narrow digits)
         F32 x_offset = 0.0f;
-        if (mFontFreetype->getFontWeight() > 0 && fgi->mChar >= '0' && fgi->mChar <= '9' && mFontFreetype->getMaxDigitWidth() > 0.0f)
+        // <FS:Ansariel> Optional tabular numeric font rendering
+        //if (mFontFreetype->getFontWeight() > 0 && fgi->mChar >= '0' && fgi->mChar <= '9' && mFontFreetype->getMaxDigitWidth() > 0.0f)
+        if (mFontFreetype->isTabnum() && mFontFreetype->getFontWeight() > 0 && fgi->mChar >= '0' && fgi->mChar <= '9' && mFontFreetype->getMaxDigitWidth() > 0.0f)
         {
-            // use mXAdvance directly here, since we don't want to get max width instead.
-            x_offset = (mFontFreetype->getMaxDigitWidth() - fgi->mXAdvance) * 0.5f;
+            // getXAdvance will return max digit width.
+            // use mXAdvanceRaw directly here, since we don't want to get max width instead.
+            x_offset = (mFontFreetype->getMaxDigitWidth() - fgi->mXAdvanceRaw) * 0.5f;
         }
 
         // Draw the text at the appropriate location
@@ -368,6 +380,7 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
 
         if (glyph_count >= GLYPH_BATCH_SIZE)
         {
+            gGL.getTexUnit(0)->bind(font_bitmap_cache->getImageGL(bitmap_entry.first, bitmap_entry.second)); // </FS:Beq> Restore the page after glyph uploads.
             gGL.begin(LLRender::TRIANGLES);
             {
                 gGL.vertexBatchPreTransformed(vertices, uvs, colors, glyph_count * 6);
@@ -406,6 +419,12 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
         cur_render_y = cur_y;
     }
 
+    // <FS:Beq> Restore the final batch's page; bitmap_entry is unset for an empty batch.
+    if (glyph_count > 0)
+    {
+        gGL.getTexUnit(0)->bind(font_bitmap_cache->getImageGL(bitmap_entry.first, bitmap_entry.second));
+    }
+    // </FS:Beq>
     gGL.begin(LLRender::TRIANGLES);
     {
         gGL.vertexBatchPreTransformed(vertices, uvs, colors, glyph_count * 6);
@@ -424,6 +443,8 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
         F32 descender = (F32)llfloor(mFontFreetype->getDescenderHeight());
 
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        // specify color, otherwise it will use last one (Ex: white for emojis)
+        gGL.color4ubv(text_color.mV);
         gGL.begin(LLRender::LINES);
         gGL.vertex2f(start_x, cur_y - descender);
         gGL.vertex2f(cur_x, cur_y - descender);
@@ -614,10 +635,15 @@ S32 LLFontGL::maxDrawableChars(const llwchar* wchars, F32 max_pixels, S32 max_ch
     S32 start_of_last_word = 0;
     bool in_word = false;
 
-    // avoid S32 overflow when max_pixels == S32_MAX by staying in floating point
     F32 scaled_max_pixels = max_pixels * sScaleX;
+    if (scaled_max_pixels >= (F32)S32_MAX)
+    {
+        scaled_max_pixels = (F32)S32_MAX;
+    }
+
     F32 width_padding = 0.f;
 
+    const S32 LAST_CHARACTER = LLFontFreetype::LAST_CHAR_FULL;
     LLFontGlyphInfo* next_glyph = NULL;
 
     S32 i;
@@ -674,29 +700,25 @@ S32 LLFontGL::maxDrawableChars(const llwchar* wchars, F32 max_pixels, S32 max_ch
             }
         }
 
-        // account for glyphs that run beyond the starting point for the next glyphs
-        // <FS:PP> FIRE-36857 Horizontal scroll bar in chat window
-        // width_padding = llmax(  0.f,                                                    // always use positive padding amount
-        //                         width_padding - fgi->mXAdvance,                         // previous padding left over after advance of current character
-        //                         (F32)(fgi->mWidth + fgi->mXBearing) - fgi->mXAdvance);  // difference between width of this character and advance to next character
-        //
-        // cur_x += fgi->mXAdvance;
-
         F32 advance = mFontFreetype->getXAdvance(fgi);
-        width_padding = llmax(  0.f,                                             // always use positive padding amount
+
+        // account for glyphs that run beyond the starting point for the next glyphs
+        width_padding = llmax(  0.f,                                                    // always use positive padding amount
                                 width_padding - advance,                         // previous padding left over after advance of current character
                                 (F32)(fgi->mWidth + fgi->mXBearing) - advance);  // difference between width of this character and advance to next character
-        cur_x += advance;
-        // </FS:PP>
 
-        // clip if current character runs past scaled_max_pixels (using width_padding)
+        cur_x += advance;
+
+        // Clip if current character runs past scaled_max_pixels (using width_padding)
         if (scaled_max_pixels < cur_x + width_padding)
         {
             clip = true;
             break;
         }
 
-        if (((i+1) < max_chars) && wchars[i+1])
+        if (((i+1) < max_chars)
+            && wchars[i+1]
+            && (wchars[i + 1] < LAST_CHARACTER))
         {
             // Kern this puppy.
             next_glyph = mFontFreetype->getGlyphInfo(wchars[i+1], EFontGlyphType::Unspecified);
@@ -752,10 +774,7 @@ S32 LLFontGL::firstDrawableChar(const llwchar* wchars, F32 max_pixels, S32 text_
         // other characters just use advance
         F32 width = (i == start)
             ? (F32)(fgi->mWidth + fgi->mXBearing)   // use actual width for last character
-            // <FS:PP> FIRE-36857 Horizontal scroll bar in chat window
-            // : fgi->mXAdvance;                       // use advance for all other characters
             : mFontFreetype->getXAdvance(fgi);      // use advance for all other characters
-            // </FS:PP>
 
         if( scaled_max_pixels < (total_width + width) )
         {
@@ -1300,6 +1319,12 @@ LLFontGL* LLFontGL::getFontByName(const std::string& name)
         // Does "SMALL" mean "SERIF"?
         return getFontMonospace();
     }
+    // <FS:Ansariel> Optional tabular numeric font rendering
+    else if (name == "Tabnum")
+    {
+        return getFont(LLFontDescriptor("SansSerif", "Default", 0, true));
+    }
+    // </FS:Ansariel>
     // <FS:CR> Advanced script editor
     else if (name == "OCRA")
     {

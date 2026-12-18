@@ -40,6 +40,7 @@
 #include "llinventorydefines.h"
 #include "lllslconstants.h"
 #include "llmaterialtable.h"
+#include "llmemory.h"
 #include "llregionhandle.h"
 #include "llsd.h"
 #include "llsdserialize.h"
@@ -65,6 +66,7 @@
 #include "llfloaterpreference.h"
 #include "llfloatersidepanelcontainer.h"
 #include "llfloatersnapshot.h"
+#include "llgamecontrol.h"
 #include "llhudeffecttrail.h"
 #include "llhudmanager.h"
 #include "llimprocessing.h"
@@ -502,7 +504,26 @@ void send_complete_agent_movement(const LLHost& sim_host)
     msg->addUUIDFast(_PREHASH_AgentID, gAgent.getID());
     msg->addUUIDFast(_PREHASH_SessionID, gAgent.getSessionID());
     msg->addU32Fast(_PREHASH_CircuitCode, msg->mOurCircuitCode);
-    msg->sendReliable(sim_host);
+
+    // build a lambda to be used as callback on ACK or timeout
+    void (*complete_agent_movement_callback)(void**, S32) = [](void**, S32 result)
+    {
+        if(LLApp::isExiting()) return;
+        if (result != LL_ERR_NOERR)
+        {
+            LL_WARNS("Messaging") << "CompleteAgentMovement failed with err=" << result << LL_ENDL;
+        }
+    };
+
+    // We use same retry strategy as UseCircuitCode because this is a crucial message
+    // that MUST arrive else we'll suffer a failed login/teleport/region-cross
+    msg->sendReliable(
+        sim_host,
+        gSavedSettings.getS32("UseCircuitCodeMaxRetries"),
+        false,
+        (F32Seconds)gSavedSettings.getF32("UseCircuitCodeTimeout"),
+        complete_agent_movement_callback,
+        NULL);
 }
 
 void process_logout_reply(LLMessageSystem* msg, void**)
@@ -2571,24 +2592,38 @@ void send_do_not_disturb_message (LLMessageSystem* msg, const LLUUID& from_id, c
 {
     if (gAgent.isDoNotDisturb())
     {
-        std::string my_name;
-        LLAgentUI::buildFullname(my_name);
         // <FS> FS autoresponse feature
-        // std::string response = gSavedPerAccountSettings.getString("DoNotDisturbModeResponse");
-        std::string response = LLIMProcessing::getAutoresponseTextForAvatar(from_id, true, false, false, false, false, false);
+        //std::string my_name;
+        //LLAgentUI::buildFullname(my_name);
+        //std::string response = gSavedPerAccountSettings.getString("DoNotDisturbModeResponse");
+        //pack_instant_message(
+        //    msg,
+        //    gAgent.getID(),
+        //    false,
+        //    gAgent.getSessionID(),
+        //    from_id,
+        //    my_name,
+        //    response,
+        //    IM_ONLINE,
+        //    IM_DO_NOT_DISTURB_AUTO_RESPONSE,
+        //    session_id);
+        //gAgent.sendReliableMessage();
+
+        LLAvatarNameCache::get(from_id, [=](const LLUUID& from_id, const LLAvatarName& avatar_name)
+            {
+                LLIMProcessing::sendAutoresponseTextForAvatar(from_id,
+                    avatar_name,
+                    session_id,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false);
+            }
+        );
         // </FS>
-        pack_instant_message(
-            msg,
-            gAgent.getID(),
-            false,
-            gAgent.getSessionID(),
-            from_id,
-            my_name,
-            response,
-            IM_ONLINE,
-            IM_DO_NOT_DISTURB_AUTO_RESPONSE,
-            session_id);
-        gAgent.sendReliableMessage();
     }
 }
 
@@ -2943,6 +2978,8 @@ void process_chat_from_simulator(LLMessageSystem *msg, void **user_data)
 
         color.setVec(1.f,1.f,1.f,1.f);
         msg->getStringFast(_PREHASH_ChatData, _PREHASH_Message, mesg);
+        // Preserve tabs from scripts by expanding them to spaces before any sanitization/formatting.
+        LLStringUtil::replaceTabsWithSpaces(mesg, 4);
 
         // NaCl - Newline flood protection
         static LLCachedControl<bool> useAntiSpam(gSavedSettings, "UseAntiSpam");
@@ -3662,6 +3699,25 @@ void process_teleport_finish(LLMessageSystem* msg, void**)
         {
             // Race condition? Make sure all variables are set correctly for teleport to work
             LL_WARNS("Teleport","Messaging") << "Teleport 'finish' message without 'start'. Setting state to TELEPORT_REQUESTED" << LL_ENDL;
+            // <Kitely> When a teleport fails, the viewer remembers the failed request. From
+            // then on, until the next time that the user starts a teleport, the viewer ignores all
+            // teleport messages. This behavior is meant to ignore late-arriving messages from the
+            // failed teleport. But there's a problem: the server can also teleport the avatar, for
+            // example using llTeleportAgent. Since the user didn't start that teleport, the viewer
+            // thinks that the new teleport's messages still belong to the old failed teleport, so
+            // it ignores them. This doesn't actually prevent the teleport, because the code below
+            // connects to the new region anyway. But the viewer treats the arrival like a region
+            // crossing instead of a teleport, so the new region doesn't get into the teleport
+            // history.
+            //
+            // That's a mistake: a TeleportFinish should never be ignored, because it means that the
+            // server has *already* moved the avatar. So we forget about the failed request, and we
+            // handle this like a normal teleport. We also restart the teleport timer, because it's
+            // still counting from the failed teleport, so if we didn't restart it then it would
+            // look like the *new* teleport has timed out.
+            gAgent.clearTeleportRequest();
+            gTeleportDisplayTimer.reset();
+            // </Kitely>
             gTeleportDisplay = true;
             LLViewerMessage::getInstance()->mTeleportStartedSignal();
             gAgent.setTeleportState(LLAgent::TELEPORT_REQUESTED);
@@ -3795,6 +3851,14 @@ void process_teleport_finish(LLMessageSystem* msg, void**)
 
     LL_DEBUGS("CrossingCaps") << "Calling setSeedCapability(). Seed cap == "
             << seedCap << LL_ENDL;
+
+    // <FS:TJ> Fixes OpenSim race condition on grid change not having updated Grid Info yet
+    if (!LLGridManager::getInstance()->isInSecondLife())
+    {
+        regionp->setCapabilitiesReceivedCallback([](const LLUUID& region_id, LLViewerRegion* regionp)
+            { LLAppViewer::instance()->updateNameLookupUrl(regionp); });
+    }
+    // </FS:TJ>
     regionp->setSeedCapability(seedCap);
 
     // Don't send camera updates to the new region until we're
@@ -4172,8 +4236,8 @@ void process_crossed_region(LLMessageSystem* msg, void**)
 }
 
 
-// sends an AgentUpdate message to the server... or not:
-// only when force_send is 'true' OR
+// sends an AgentUpdate message to the server... or not
+// e.g. only when force_send is 'true' OR
 // something changed AND the update is not being throttled
 void send_agent_update(bool force_send, bool send_reliable)
 {
@@ -4245,8 +4309,6 @@ void send_agent_update(bool force_send, bool send_reliable)
         return;
     }
 
-    bool send_update = force_send || sec_since_last_send > MAX_AGENT_UPDATE_PERIOD;
-
     LLVector3 camera_pos_agent = gAgentCamera.getCameraPositionAgent(); // local to avatar's region
     LLVector3 camera_at = LLViewerCamera::getInstance()->getAtAxis();
     LLQuaternion body_rotation = gAgent.getFrameAgent().getQuaternion();
@@ -4263,6 +4325,7 @@ void send_agent_update(bool force_send, bool send_reliable)
         flags |= AU_FLAGS_CLIENT_AUTOPILOT;
     }
 
+    bool send_update = force_send || sec_since_last_send > MAX_AGENT_UPDATE_PERIOD;
     if (!send_update)
     {
         // check to see if anything changed
@@ -4378,11 +4441,16 @@ void send_agent_update(bool force_send, bool send_reliable)
 
     static F32 last_draw_disatance_step = 1024;
     F32 memory_limited_draw_distance = gAgentCamera.mDrawDistance;
-
-    if (LLViewerTexture::isSystemMemoryCritical())
+    const F32 mem_factor = LLMemory::getSystemMemoryBudgetFactor();
+    // <FS:TJ> [FIRE-35748] Only enable the LL Draw Distance VRAM optimization when the setting is enabled
+    static LLCachedControl<bool> use_vram_optimization(gSavedSettings, "FSDrawDistanceVRAMOptimization", false);
+    //if (mem_factor > 1.f)
+    if (use_vram_optimization && mem_factor > 1.f)
+    // </FS:TJ>
     {
-        // If we are low on memory, reduce requested draw distance
-        memory_limited_draw_distance = llmax(gAgentCamera.mDrawDistance / LLViewerTexture::getSystemMemoryBudgetFactor(), gAgentCamera.mDrawDistance / 2.f);
+        // We are critically low on memory or recovering,
+        // limit requested draw distance
+        memory_limited_draw_distance = llmax(gAgentCamera.mDrawDistance / mem_factor, gAgentCamera.mDrawDistance / 2.f);
     }
 
     if (tp_state == LLAgent::TELEPORT_ARRIVING || LLStartUp::getStartupState() < STATE_MISC)
@@ -4561,6 +4629,7 @@ extern U32Bits gObjectData;
 
 void process_object_update(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     // Update the data counters
     if (mesgsys->getReceiveCompressedSize())
     {
@@ -4582,6 +4651,7 @@ void process_object_update(LLMessageSystem *mesgsys, void **user_data)
 
 void process_compressed_object_update(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     // Update the data counters
     if (mesgsys->getReceiveCompressedSize())
     {
@@ -4603,6 +4673,7 @@ void process_compressed_object_update(LLMessageSystem *mesgsys, void **user_data
 
 void process_cached_object_update(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     // Update the data counters
     if (mesgsys->getReceiveCompressedSize())
     {
@@ -4620,6 +4691,7 @@ void process_cached_object_update(LLMessageSystem *mesgsys, void **user_data)
 
 void process_terse_object_update_improved(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     if (mesgsys->getReceiveCompressedSize())
     {
         gObjectData += (U32Bytes)mesgsys->getReceiveCompressedSize();
@@ -4858,9 +4930,7 @@ void process_sound_trigger(LLMessageSystem *msg, void **)
 {
     if (!gAudiop)
     {
-#if !LL_LINUX
         LL_WARNS("AudioEngine") << "LLAudioEngine instance doesn't exist!" << LL_ENDL;
-#endif
         return;
     }
 
@@ -4975,9 +5045,7 @@ void process_preload_sound(LLMessageSystem *msg, void **user_data)
 {
     if (!gAudiop)
     {
-#if !LL_LINUX
         LL_WARNS("AudioEngine") << "LLAudioEngine instance doesn't exist!" << LL_ENDL;
-#endif
         return;
     }
 
@@ -5137,6 +5205,11 @@ void process_sim_stats(LLMessageSystem *msg, void **user_data)
         if (measurementp )
         {
             measurementp->sample(stat_value);
+            if (stat_id == LL_SIM_STAT_FPS)
+            {
+                // let GameControlData's outgoing throttle track the sim's actual rate
+                LLGameControl::setServerFrameRate(stat_value);
+            }
 
             // <FS:Ansariel> Report script count changes
             if ((ESimStatID)stat_id == LL_SIM_STAT_NUMSCRIPTSACTIVE)
@@ -5216,6 +5289,7 @@ void process_sim_stats(LLMessageSystem *msg, void **user_data)
 
 void process_avatar_animation(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     LLUUID  animation_id;
     LLUUID  uuid;
     S32     anim_sequence_id;
@@ -5344,6 +5418,7 @@ void process_avatar_animation(LLMessageSystem *mesgsys, void **user_data)
 
 void process_object_animation(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     LLUUID  animation_id;
     LLUUID  uuid;
     S32     anim_sequence_id;
@@ -5409,6 +5484,7 @@ void process_object_animation(LLMessageSystem *mesgsys, void **user_data)
 
 void process_avatar_appearance(LLMessageSystem *mesgsys, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     LLUUID uuid;
     mesgsys->getUUIDFast(_PREHASH_Sender, _PREHASH_ID, uuid);
 
@@ -5416,11 +5492,12 @@ void process_avatar_appearance(LLMessageSystem *mesgsys, void **user_data)
     if (avatarp)
     {
         avatarp->processAvatarAppearance( mesgsys );
+        return;
     }
-    else
-    {
-        LL_WARNS("Messaging") << "avatar_appearance sent for unknown avatar " << uuid << LL_ENDL;
-    }
+    // The avatar object doesn't exist yet.
+    // We will re-request its appearance data after it is created.
+    LLVOAvatar::registerEarlyAppearance(uuid);
+    LL_WARNS("Messaging") << "AvatarAppearance received for avatar " << uuid << " before object created" << LL_ENDL;
 }
 
 void process_camera_constraint(LLMessageSystem *mesgsys, void **user_data)
@@ -5500,6 +5577,10 @@ void process_clear_follow_cam_properties(LLMessageSystem *mesgsys, void **user_d
     mesgsys->getUUIDFast(_PREHASH_ObjectData, _PREHASH_ObjectID, source_id);
 
     LLFollowCamMgr::getInstance()->removeFollowCamParams(source_id);
+    if (!LLFollowCamMgr::getInstance()->getActiveFollowCamParams())
+    {
+        gAgentCamera.notifyFollowCamParamsCleared();
+    }
 }
 
 void process_set_follow_cam_properties(LLMessageSystem *mesgsys, void **user_data)
@@ -5569,6 +5650,10 @@ void process_set_follow_cam_properties(LLMessageSystem *mesgsys, void **user_dat
         case FOLLOWCAM_ACTIVE:
             //if 1, set using followcam,.
             LLFollowCamMgr::getInstance()->setCameraActive(source_id, value != 0.f);
+            if (value == 0.f && !LLFollowCamMgr::getInstance()->getActiveFollowCamParams())
+            {
+                gAgentCamera.notifyFollowCamParamsCleared();
+            }
             break;
         case FOLLOWCAM_POSITION_X:
             settingPosition = true;
@@ -5765,8 +5850,11 @@ void process_money_balance_reply( LLMessageSystem* msg, void** )
         gStatusBar->setLandCommitted(committed);
     }
 
-    if (desc.empty()
-        || !gSavedSettings.getBOOL("NotifyMoneyChange"))
+    // <FS:Trish> FIRE-36400: Track L$ change even with notifications off
+    //if (desc.empty()
+    //    || !gSavedSettings.getBOOL("NotifyMoneyChange"))
+    if (desc.empty())
+    // </FS:Trish>
     {
         // ...nothing to display
         return;
@@ -5796,7 +5884,10 @@ void process_money_balance_reply( LLMessageSystem* msg, void** )
         // ...message has extended info for localization
         process_money_balance_reply_extended(msg);
     }
-    else
+    // <FS:Trish> FIRE-36400: Notification check moved here
+    //else
+    else if (gSavedSettings.getBOOL("NotifyMoneyChange"))
+    // </FS:Trish>
     {
         // Only old dev grids will not supply the TransactionInfo block,
         // so we can just use the hard-coded English string.
@@ -5997,6 +6088,22 @@ static void process_money_balance_reply_extended(LLMessageSystem* msg)
 
     bool you_paid_someone = (source_id == gAgentID);
     std::string gift_suffix = (transaction_type == TRANS_GIFT ? "_gift" : "");
+
+    // <FS:Trish> FIRE-36400: Track payments before the notification settings can return early
+    FSMoneyTracker* tipTracker = LLFloaterReg::getTypedInstance<FSMoneyTracker>("money_tracker");
+    if (success && ((tipTracker->isShown() || tipTracker->isMinimized()) || gSavedSettings.getBOOL("FSAlwaysTrackPayments")))
+    {
+        tipTracker->addPayment(you_paid_someone ? dest_id : source_id,
+                               you_paid_someone ? is_dest_group : is_source_group,
+                               amount, !you_paid_someone);
+    }
+
+    if (!gSavedSettings.getBOOL("NotifyMoneyChange"))
+    {
+        return;
+    }
+    // </FS:Trish>
+
     if (you_paid_someone)
     {
         if(!gSavedSettings.getBOOL("NotifyMoneySpend"))
@@ -6164,14 +6271,6 @@ static void process_money_balance_reply_extended(LLMessageSystem* msg)
     payload["payment_is_group"] = is_name_group;
     payload["payment_message"] = message_notification_well;
 
-    // <FS:Ansariel> TipTracker Support
-    FSMoneyTracker* tipTracker = LLFloaterReg::getTypedInstance<FSMoneyTracker>("money_tracker");
-    if (success && ((tipTracker->isShown() || tipTracker->isMinimized()) || gSavedSettings.getBOOL("FSAlwaysTrackPayments")))
-    {
-        tipTracker->addPayment(name_id, is_name_group, amount, !you_paid_someone);
-    }
-    // </FS:Ansariel>>
-
     // Despite using SLURLs, wait until the name is available before
     // showing the notification, otherwise the UI layout is strange and
     // the user sees a "Loading..." message
@@ -6316,10 +6415,12 @@ bool handle_teleport_access_blocked(LLSD& llsdBlock, const std::string & notific
     {
         U8 regionAccess = static_cast<U8>(llsdBlock["_region_access"].asInteger());
         std::string regionMaturity = LLViewerRegion::accessToString(regionAccess);
+        llsdBlock["REGIONMATURITY_CAP"] = regionMaturity;
         LLStringUtil::toLower(regionMaturity);
         llsdBlock["REGIONMATURITY"] = regionMaturity;
 
         LLNotificationPtr tp_failure_notification;
+        bool skip_notif = false;
         std::string notifySuffix;
 
         if (notificationID == std::string("TeleportEntryAccessBlocked"))
@@ -6389,21 +6490,39 @@ bool handle_teleport_access_blocked(LLSD& llsdBlock, const std::string & notific
             }
         }       // End of special handling for "TeleportEntryAccessBlocked"
         else
-        {   // Normal case, no message munging
-            gAgent.clearTeleportRequest();
-            if (LLNotifications::getInstance()->templateExists(notificationID))
+        {
+            if (notificationID == "RegionTPAccessBlocked")
             {
-                tp_failure_notification = LLNotificationsUtil::add(notificationID, llsdBlock, llsdBlock);
+                bool can_change_maturity = (regionAccess == SIM_ACCESS_MATURE) ? gAgent.isMature() : gAgent.isAdult();
+                if (can_change_maturity)
+                {
+                    LLFloaterReg::showInstance("maturity_dialog", LLSD((S32)regionAccess));
+                    skip_notif = true;
+                }
+                else
+                {
+                    gAgent.clearTeleportRequest();
+                    tp_failure_notification = LLNotificationsUtil::add("RegionTPAccessBlocked_NotifyAdultsOnly", llsdBlock);
+                }
             }
             else
             {
-                llsdBlock["MESSAGE"] = defaultMessage;
-                tp_failure_notification = LLNotificationsUtil::add("GenericAlertOK", llsdBlock);
+                // Normal case, no message munging
+                gAgent.clearTeleportRequest();
+                if (LLNotifications::getInstance()->templateExists(notificationID))
+                {
+                    tp_failure_notification = LLNotificationsUtil::add(notificationID, llsdBlock, llsdBlock);
+                }
+                else
+                {
+                    llsdBlock["MESSAGE"] = defaultMessage;
+                    tp_failure_notification = LLNotificationsUtil::add("GenericAlertOK", llsdBlock);
+                }
             }
             returnValue = true;
         }
 
-        if ((tp_failure_notification == NULL) || tp_failure_notification->isIgnored())
+        if (((tp_failure_notification == NULL) || tp_failure_notification->isIgnored()) && !skip_notif)
         {
             // Given a simple notification if no tp_failure_notification is set or it is ignore
             LLNotificationsUtil::add(notificationID + notifySuffix, llsdBlock);
@@ -6729,6 +6848,18 @@ bool handle_special_alerts(const std::string &pAlertName)
 
 void process_alert_core(const std::string& message, bool modal)
 {
+    // <FS:PP> Ban from all groups
+    if (LLGroupActions::isBanFromAllGroupsRunning())
+    {
+        std::string lowered = message;
+        LLStringUtil::toLower(lowered);
+        if (lowered.find("unable to eject") != std::string::npos || lowered.find("ejectee") != std::string::npos)
+        {
+            return;
+        }
+    }
+    // </FS:PP>
+
     const std::string ALERT_PREFIX("ALERT: ");
     const std::string NOTIFY_PREFIX("NOTIFY: ");
     if (message.find(ALERT_PREFIX) == 0)
@@ -7368,6 +7499,7 @@ void process_script_experience_details(const LLSD& experience_details, LLSD args
 
 void process_script_question(LLMessageSystem *msg, void **user_data)
 {
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     // *TODO: Translate owner name -> [FIRST] [LAST]
 
     LLHost sender = msg->getSender();
@@ -7832,6 +7964,16 @@ void process_teleport_failed(LLMessageSystem *msg, void**)
                              << ". Setting state to TELEPORT_NONE" << LL_ENDL;
         gAgent.setTeleportState( LLAgent::TELEPORT_NONE );
     }
+
+    // <FS:TJ> Fixes OpenSim race condition on grid change not having updated Grid Info yet
+    if (!LLGridManager::getInstance()->isInSecondLife())
+    {
+        if (LLViewerRegion* region = gAgent.getRegion())
+        {
+            LLAppViewer::instance()->updateNameLookupUrl(region);
+        }
+    }
+    // </FS:TJ>
 }
 
 void process_teleport_local(LLMessageSystem *msg,void**)
@@ -7892,7 +8034,7 @@ void process_teleport_local(LLMessageSystem *msg,void**)
     gAgent.setPositionAgent(pos);
     gAgentCamera.slamLookAt(look_at);
 
-    if ( !(gAgent.getTeleportKeepsLookAt() && LLViewerJoystick::getInstance()->getOverrideCamera()) && gSavedSettings.getBOOL("FSResetCameraOnTP") )
+    if ( !(gAgent.getTeleportKeepsLookAt() && gAgent.isCameraExternallyDriven()) && gSavedSettings.getBOOL("FSResetCameraOnTP") )
     {
         gAgentCamera.resetView(true, true);
     }

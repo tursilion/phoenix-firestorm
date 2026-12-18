@@ -29,14 +29,17 @@
 #define FS_FLOATERWEARABLEFAVORITES_H
 
 #include "llfloater.h"
+#include "llframetimer.h"
 #include "llviewerinventory.h"
 #include "llwearableitemslist.h"
 #include <optional>
 
 class LLButton;
+class LLComboBox;
 class LLFilterEditor;
 class LLMenuButton;
 class LLInventoryCategoriesObserver;
+class LLInventoryObserver;
 
 class FSWearableFavoritesItemsList : public LLWearableItemsList
 {
@@ -87,15 +90,28 @@ public:
 
     static LLUUID sFolderID;
 
+    void onInventoryChanged();
+    void onPendingFetchDone();
+
 private:
     void initialize();
 
     void updateList(const LLUUID& folder_id);
+    void checkPendingItems(const LLUUID& folder_id, uuid_set_t& resolved_ids, uuid_set_t& incomplete_ids);
+    void setWaitingForItems(bool waiting);
+    void refreshFolderCombo();
 
     void onItemDAD(const LLUUID& item_id);
     void handleRemove();
     void onFilterEdit(const std::string& search_string);
     void onDoubleClick();
+    void onFolderChanged();
+    void onNewFolder();
+    bool onNewFolderCallback(const LLSD& notification, const LLSD& response);
+    void onRenameFolder();
+    bool onRenameFolderCallback(const LLSD& notification, const LLSD& response);
+    void onDeleteFolder();
+    bool onDeleteFolderCallback(const LLSD& notification, const LLSD& response);
 
     void onOptionsMenuItemClicked(const LLSD& userdata);
     bool onOptionsMenuItemChecked(const LLSD& userdata);
@@ -108,8 +124,23 @@ private:
 
     LLInventoryCategoriesObserver*  mCategoriesObserver;
 
+    LLInventoryObserver*            mInventoryObserver;
+    bool                            mWaitingForItems;
+    bool                            mRefreshPending;
+    S32                             mPendingFetches;
+    uuid_set_t                      mLastResolvedIDs;   // links whose target is loaded
+    uuid_set_t                      mLastIncompleteIDs; // folders not fully fetched
+    LLFrameTimer                    mRefreshThrottleTimer;
+    uuid_set_t                      mRequestedFolderIDs;
+    uuid_set_t                      mRequestedItemIDs;
+
     FSWearableFavoritesItemsList*   mItemsList;
     LLButton*                       mRemoveItemBtn;
+    LLButton*                       mNewFolderBtn;
+    LLButton*                       mRenameFolderBtn;
+    LLButton*                       mDeleteFolderBtn;
+    LLComboBox*                     mFolderCombo;
+    LLUUID                          mSelectedFolderID;
     LLFilterEditor*                 mFilterEditor;
     LLMenuButton*                   mOptionsButton;
     LLHandle<LLView>                mOptionsMenuHandle;

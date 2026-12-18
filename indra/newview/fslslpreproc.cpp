@@ -34,7 +34,11 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fslslpreproc.h"
+// <FS:Beq> Extended non-ASCII path test coverage: unchanged basename helper shared with tests.
+#include "fslslpreprocpath.h"
+// </FS:Beq>
 
+#include "fsyspath.h"
 #include "fslslpreprocviewer.h"
 #include "llagent.h"
 #include "llappviewer.h"
@@ -132,6 +136,18 @@ using namespace boost::regex_constants;
 #define rIDENT "[A-Za-z_][A-Za-z0-9_]*+"
 #define rCMNT_OR_STR rCMNT "|\"(?:[^\"\\\\]|\\\\[^\\n])*+\"" // skip over strings as a block too
 #define rDOT_MATCHES_NEWLINE "(?s)"
+
+static void sanitize_filename(std::string& name)
+{
+    constexpr std::string_view invalidChars = ".\\/:*?\"<>|";
+    for (char& c : name)
+    {
+        if (invalidChars.find(c) != std::string::npos)
+        {
+            c = '_';
+        }
+    }
+}
 
 std::string FSLSLPreprocessor::encode(const std::string& script)
 {
@@ -533,10 +549,12 @@ struct ProcCacheInfo
     FSLSLPreprocessor* self;
 };
 
-static inline std::string shortfile(const std::string& in)
-{
-    return boost::filesystem::path(in).filename().string();
-}
+// <FS:Beq> Extended non-ASCII path test coverage: unchanged helper, independently testable.
+// static inline std::string shortfile(const std::string& in)
+// {
+//     return std::filesystem::path(fsyspath(in)).filename().string();
+// }
+// </FS:Beq>
 
 
 class trace_include_files : public boost::wave::context_policies::default_preprocessing_hooks
@@ -801,6 +819,7 @@ void FSLSLPreprocessor::preprocess_script(bool close, bool sync, bool defcache)
             mMainScriptName = "(Unknown)";
         }
     }
+    sanitize_filename(mMainScriptName);
     cached_assetids[mMainScriptName] = LLUUID::null;
     cache_script(mMainScriptName, mCore->mEditor->getText());
     //start the party
@@ -837,6 +856,7 @@ void FSLSLPreprocessor::preprocess_script(const LLUUID& asset_id, LLScriptQueueD
         mMainScriptName = "(Unknown)";
     }
 
+    sanitize_filename(mMainScriptName);
     cached_assetids[mMainScriptName] = LLUUID::null;
     cache_script(mMainScriptName, script);
     //start the party
@@ -1602,7 +1622,7 @@ void FSLSLPreprocessor::display_error(std::string_view err)
     {
         LLSD row;
         row["columns"][0]["value"] = err.data();
-        row["columns"][0]["font"] = "SANSSERIF_SMALL";
+        row["columns"][0]["font"] = "SANSSERIF";
         mCore->mErrorList->addElement(row);
     }
 }

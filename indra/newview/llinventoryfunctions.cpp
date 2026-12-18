@@ -652,13 +652,6 @@ bool get_is_item_worn(const LLUUID& id, const LLViewerInventoryItem* item)
         return false;
     }
 
-    // Consider the item as worn if it has links in COF.
-// [SL:KB] - The code below causes problems across the board so it really just needs to go
-//  if (LLAppearanceMgr::instance().isLinkedInCOF(id))
-//  {
-//      return true;
-//  }
-
     switch(item->getType())
     {
         case LLAssetType::AT_OBJECT:
@@ -4041,8 +4034,21 @@ void LLInventoryAction::doToSelected(LLInventoryModel* model, LLFolderView* root
             return;
         }
         const LLUUID& parent_uuid = first_item->getParentUUID();
+        // Never in Marketplace Listings: the plain move skips the marketplace bookkeeping
+        const LLUUID marketplace_id = gInventory.getMarketplaceListingsUUID();
+        if (gInventory.isObjectDescendentOf(parent_uuid, marketplace_id))
+        {
+            return;
+        }
+
         for (uuid_vec_t::const_iterator it = ids.begin(); it != ids.end(); ++it)
         {
+            // Nor the Marketplace Listings folder itself, which sits outside it
+            if (*it == marketplace_id)
+            {
+                return;
+            }
+
             LLInventoryObject *item = gInventory.getObject(*it);
             if (!item || item->getParentUUID() != parent_uuid)
             {

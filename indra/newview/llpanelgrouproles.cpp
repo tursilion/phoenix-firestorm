@@ -53,6 +53,7 @@
 #include "llviewerwindow.h"
 #include "llfocusmgr.h"
 #include "llviewercontrol.h"
+#include "llviewerregion.h"
 
 #include "roles_constants.h"
 
@@ -556,6 +557,19 @@ bool LLPanelGroupSubTab::matchesActionSearchFilter(std::string action)
     }
 }
 
+// Powers the viewer knows about but the current region has not enabled
+// via SimulatorFeatures; these are hidden from the abilities lists.
+static U64 get_unsupported_powers()
+{
+    U64 unsupported = 0;
+    LLViewerRegion* region = gAgent.getRegion();
+    if (!region || !region->groupChatPostLinksEnabled())
+    {
+        unsupported |= GP_SESSION_POST_LINKS;
+    }
+    return unsupported;
+}
+
 void LLPanelGroupSubTab::buildActionsList(LLScrollListCtrl* ctrl,
                                           U64 allowed_by_some,
                                           U64 allowed_by_all,
@@ -597,8 +611,9 @@ void LLPanelGroupSubTab::buildActionCategory(LLScrollListCtrl* ctrl,
                                              bool is_owner_role)
 {
     LL_DEBUGS() << "Building role list for: " << action_set->mActionSetData->mName << LL_ENDL;
+    U64 unsupported_powers = get_unsupported_powers();
     // See if the allow mask matches anything in this category.
-    if (show_all || (allowed_by_some & action_set->mActionSetData->mPowerBit))
+    if (show_all || (allowed_by_some & action_set->mActionSetData->mPowerBit & ~unsupported_powers))
     {
         // List all the actions in this category that at least some members have.
         LLSD row;
@@ -615,7 +630,7 @@ void LLPanelGroupSubTab::buildActionCategory(LLScrollListCtrl* ctrl,
         row["columns"][1]["column"] = "action";
         row["columns"][1]["type"] = "text";
         row["columns"][1]["value"] = LLTrans::getString(action_set->mActionSetData->mName);
-        row["columns"][1]["font"]["name"] = "SANSSERIF_SMALL";
+        row["columns"][1]["font"]["name"] = "SANSSERIF";
 
 
         LLScrollListItem* title_row = ctrl->addElement(row, ADD_BOTTOM, action_set->mActionSetData);
@@ -634,6 +649,12 @@ void LLPanelGroupSubTab::buildActionCategory(LLScrollListCtrl* ctrl,
 
         for ( ; ra_it != ra_end; ++ra_it)
         {
+            // Skip abilities the current region doesn't support.
+            if (unsupported_powers & (*ra_it)->mPowerBit)
+            {
+                continue;
+            }
+
             // See if anyone has these action.
             if (!show_all && !(allowed_by_some & (*ra_it)->mPowerBit))
             {
@@ -701,7 +722,7 @@ void LLPanelGroupSubTab::buildActionCategory(LLScrollListCtrl* ctrl,
 
             row["columns"][column_index]["column"] = "action";
             row["columns"][column_index]["value"] = (*ra_it)->mDescription;
-            row["columns"][column_index]["font"] = "SANSSERIF_SMALL";
+            row["columns"][column_index]["font"] = "SANSSERIF";
 
             if(mHasGroupBanPower)
             {
@@ -1747,15 +1768,15 @@ void LLPanelGroupMembersSubTab::addMemberToList(LLGroupMemberData* data)
     LLNameListCtrl::NameItem item_params;
     item_params.value = data->getID();
 
-    item_params.columns.add().column("name").font.name("SANSSERIF_SMALL").style("NORMAL");
+    item_params.columns.add().column("name").font.name("SANSSERIF").style("NORMAL");
 
     item_params.columns.add().column("donated").value(donated.getString())
-            .font.name("SANSSERIF_SMALL").style("NORMAL");
+            .font.name("SANSSERIF").style("NORMAL");
 
     item_params.columns.add().column("online").value(data->getOnlineStatus())
-            .font.name("SANSSERIF_SMALL").style("NORMAL");
+            .font.name("SANSSERIF").style("NORMAL");
 
-    item_params.columns.add().column("title").value(data->getTitle()).font.name("SANSSERIF_SMALL").style("NORMAL");;
+    item_params.columns.add().column("title").value(data->getTitle()).font.name("SANSSERIF").style("NORMAL");;
 
     mMembersList->addNameItemRow(item_params);
 
@@ -2044,9 +2065,11 @@ LLPanelGroupRolesSubTab::LLPanelGroupRolesSubTab()
     mRolesList(NULL),
     mAssignedMembersList(NULL),
     mAllowedActionsList(NULL),
+    mActionDescription(NULL),
     mRoleName(NULL),
     mRoleTitle(NULL),
     mRoleDescription(NULL),
+    mMembersNotLoadedLbl(NULL),
     mMemberVisibleCheck(NULL),
     mDeleteRoleButton(NULL),
     mCopyRoleButton(NULL),
@@ -2075,6 +2098,7 @@ bool LLPanelGroupRolesSubTab::postBuildSubTab(LLView* root)
     mAssignedMembersList = parent->getChild<LLNameListCtrl>("role_assigned_members");
     mAllowedActionsList = parent->getChild<LLScrollListCtrl>("role_allowed_actions");
     //mActionDescription  = parent->getChild<LLTextEditor>("role_action_description"); // <FS:Ansariel> Undo changes from MAINT-2929
+    mMembersNotLoadedLbl = parent->getChild<LLUICtrl>("members_not_loaded");
 
     mRoleName = parent->getChild<LLLineEditor>("role_name");
     mRoleTitle = parent->getChild<LLLineEditor>("role_title");
@@ -2307,12 +2331,18 @@ void LLPanelGroupRolesSubTab::update(LLGroupChange gc)
         }
     }
 
-    if ((GC_ROLE_MEMBER_DATA == gc || GC_MEMBER_DATA == gc)
-        && gdatap
-        && gdatap->isMemberDataComplete()
-        && gdatap->isRoleMemberDataComplete())
+    if (gdatap && gdatap->isMemberDataComplete())
     {
-        buildMembersList();
+        if ((GC_ROLE_MEMBER_DATA == gc || GC_MEMBER_DATA == gc)
+            && gdatap->isRoleMemberDataComplete())
+        {
+            buildMembersList();
+        }
+        mMembersNotLoadedLbl->setVisible(false);
+    }
+    else
+    {
+        mMembersNotLoadedLbl->setVisible(true);
     }
 }
 
@@ -3346,6 +3376,12 @@ void LLPanelGroupBanListSubTab::setBanCount(U32 ban_count)
 
 void LLPanelGroupBanListSubTab::populateBanList()
 {
+    if (mGroupID.isNull())
+    {
+        mBanList->deleteAllItems();
+        return;
+    }
+
     LLGroupMgrGroupData* gdatap = LLGroupMgr::getInstance()->getGroupData(mGroupID);
     if(!gdatap)
     {
@@ -3361,7 +3397,7 @@ void LLPanelGroupBanListSubTab::populateBanList()
         ban_entry.value = entry->first;
         LLGroupBanData bd = entry->second;
 
-        ban_entry.columns.add().column("name").font.name("SANSSERIF_SMALL").style("NORMAL");
+        ban_entry.columns.add().column("name").font.name("SANSSERIF").style("NORMAL");
 
         // Baker TODO: MAINT-
         // Check out utc_to_pacific_time()
@@ -3376,8 +3412,8 @@ void LLPanelGroupBanListSubTab::populateBanList()
         //LL_INFOS("BAKER") << "[BAKER] BAN_DATE: " << bd.mBanDate.toHTTPDateString("%Y/%m/%d") << LL_ENDL;
         //LL_INFOS("BAKER") << "[BAKER] BAN_DATE_MODIFIED: " << ban_date_str << LL_ENDL;
 
-        //ban_entry.columns.add().column("ban_date").value(ban_date_str.font.name("SANSSERIF_SMALL").style("NORMAL");
-        ban_entry.columns.add().column("ban_date").value(bd.mBanDate.toHTTPDateString("%Y/%m/%d")).font.name("SANSSERIF_SMALL").style("NORMAL");
+        //ban_entry.columns.add().column("ban_date").value(ban_date_str.font.name("SANSSERIF").style("NORMAL");
+        ban_entry.columns.add().column("ban_date").value(bd.mBanDate.toHTTPDateString("%Y/%m/%d")).font.name("SANSSERIF").style("NORMAL");
 
         mBanList->addNameItemRow(ban_entry);
     }
