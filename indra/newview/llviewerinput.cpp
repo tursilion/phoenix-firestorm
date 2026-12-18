@@ -994,9 +994,9 @@ bool toggle_voice(const LLKeyPressState& s)
 // mb: this entire function is for the keybind to toggle voice location. Search elsewhere for 'hearfrom'
 bool handleVoiceClientPrefsChanged(const LLSD& newvalue);
 extern std::string gWindowTitle;
-bool toggle_hearfrom(EKeystate s)
+bool toggle_hearfrom(const LLKeyPressState& s)
 {
-    if (KEYSTATE_DOWN != s) return true;
+    if (KEYSTATE_DOWN != s.mState) return true;
 
     // toggle the hearfrom location
     // TODO: is this good for both voice systems?

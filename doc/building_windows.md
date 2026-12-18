@@ -104,7 +104,7 @@ pip --version
 NOTE: you need to add the visual studio path before cygwin (for cmake msvc version) - my working path was: 
 
 ```
-path=c:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;d:\cygwin64\bin;C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\System32\Wbem;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\Users\tursilion\AppData\Local\Packages\PythonSoftwareFoundation.Python.3.10_qbz5n2kfra8p0\LocalCache\local-packages\Python310\Scripts;C:\Users\tursilion\AppData\Local\Microsoft\WindowsApps;C:\Program Files\Git\cmd
+PATH=c:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;c:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;d:\cygwin64\bin;C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\System32\Wbem;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\Program Files\Git\cmd;C:\Program Files\CMake\bin;C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit\;C:\Users\tursilion\.dotnet\tools;C:\Users\tursilion\AppData\Local\Programs\Python\Python310\;C:\Users\tursilion\AppData\Local\Programs\Python\Python310\Scripts\;C:\Users\tursilion\AppData\Local\Microsoft\WindowsApps;
 ```
 
 Your path will differ.
@@ -195,8 +195,8 @@ git clone https://github.com/FirestormViewer/3p-fmodstudio.git
 - Make sure to modify the file build-cmd.sh in the root of the repository and set the correct version number based on the version you downloaded. Right at the top, you find the version number of FMOD Studio you want to package (one short version without separator and one long version):
 
 ```
-FMOD_VERSION="20102"
-FMOD_VERSION_PRETTY="2.01.02"
+FMOD_VERSION="20312"
+FMOD_VERSION_PRETTY="2.03.12"
 ```
 
 Continue on the Windows command line:
@@ -210,7 +210,7 @@ autobuild package -A 64 --results-file result.txt
 
 While running the Autobuild build command, Windows might ask if you want to allow making changes to the computer. This is because of the FMOD Studio installer being executed. Allow these changes to be made.
 
-But more likely, the first autobuild will dump you into a command prompt because of changes to how programs execute. If that happens (ie: you see "Microsoft Windows [Version..." etc):
+But more likely, the first autobuild will dump you into a command prompt because of changes to how programs execute. If that happens (ie: you see "Microsoft Windows [Version..." etc) [though this worked for me properly on the 2026 version]:
 
 - you can see the cmd.exe line it tried to run above, go ahead and run that command manually (skipping the cmd.exe /c part and the quotes)
 - wait for the GUI installer to finish - it is slow to start up. It will create the fmodstudio... folder for you
@@ -274,6 +274,7 @@ If you forget and want the installer later, run these two commands:
 The first activates the switch, and the second actually does the build.
 )
 
+[This is for Visual Studio 2022, but perhaps 2026 has a similar error, I did not try it]
 You may see the error "Could not create named generator Visual Studio 17 2022"... 
 
 - you will need cygwin as above
@@ -374,3 +375,10 @@ This error is caused by the order of the items in the Windows "path" environment
 ```
 
 Make sure the ones mentioned are the first items set in the "path" environment variable.
+
+
+(old path for VS2022
+```
+path=c:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;d:\cygwin64\bin;C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\System32\Wbem;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\Users\tursilion\AppData\Local\Packages\PythonSoftwareFoundation.Python.3.10_qbz5n2kfra8p0\LocalCache\local-packages\Python310\Scripts;C:\Users\tursilion\AppData\Local\Microsoft\WindowsApps;C:\Program Files\Git\cmd
+```
+)
