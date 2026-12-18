@@ -266,12 +266,12 @@ This will configure Firestorm to be built with all defaults and without third pa
 You can add the installer with --package after fmodstudio.
 
 (
-If you forget and want the installer later, run these two commands:
+The installer can be very slow to build, so these three commands will enable it, build it from the commandline, then turn it off again.
 
-  cmake -DPACKAGE:BOOL=ON build-vc170-64
-  cmake --build build-vc170-64 --config Release --target llpackage
+  cmake -DPACKAGE:BOOL=ON build-vc180-64
+  cmake --build build-vc180-64 --config Release --target llpackage
+  cmake -DPACKAGE:BOOL=OFF build-vc180-64
 
-The first activates the switch, and the second actually does the build.
 )
 
 [This is for Visual Studio 2022, but perhaps 2026 has a similar error, I did not try it]
