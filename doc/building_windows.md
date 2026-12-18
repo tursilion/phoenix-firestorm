@@ -264,9 +264,9 @@ Then enter:
 ```
 c:
 cd \firestorm\phoenix-firestorm
-autobuild configure -A 64 -c ReleaseFS_open -- --fmodstudio --chan slpw -DLL_TESTS:BOOL=FALSE
+autobuild configure -A 64 -c ReleaseFS_open -- --fmodstudio --chan=slpw -DLL_TESTS:BOOL=FALSE
 -or-
-autobuild configure -A 64 -c ReleaseFS_open -- --avx2 --fmodstudio --package --kdu=NO --chan slpw -DLL_TESTS:BOOL=FALSE
+autobuild configure -A 64 -c ReleaseFS_open -- --avx2 --fmodstudio --package --kdu=NO --chan=slpw -DLL_TESTS:BOOL=FALSE
 ```
 
 This will configure Firestorm to be built with all defaults and without third party libraries except fmod.
